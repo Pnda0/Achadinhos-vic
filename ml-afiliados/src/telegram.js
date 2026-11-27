@@ -12,7 +12,8 @@ import path from 'node:path';
 import { ROOT } from './config.js';
 import { log, sleep } from './util.js';
 
-export const ATUALIZACOES = ['message', 'channel_post', 'my_chat_member', 'chat_member'];
+// callback_query = toque nos botões embaixo das mensagens do alerta de preço (src/alertas.js, 27/11/2026).
+export const ATUALIZACOES = ['message', 'channel_post', 'my_chat_member', 'chat_member', 'callback_query'];
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** Converte a formatação do WhatsApp (*negrito*, ~riscado~, `código`) para o HTML do Telegram. */
@@ -204,7 +205,17 @@ export class TelegramSender {
         const dentro = membro(adm.new_chat_member);
         if (dentro !== membro(adm.old_chat_member)) await this.aoMudarNoGrupo?.({ chatId: String(adm.chat.id), titulo: adm.chat.title || '', dentro });
       }
+      // Botão do alerta de preço (📈 Histórico / 🗑️ Apagar) e conversa privada de qualquer pessoa que não é fonte
+      // (o alerta de preço, src/alertas.js): quem escuta (src/index.js) trata em fila, sem segurar esta leitura.
+      if (u.callback_query) {
+        this.aoBotao?.(u.callback_query);
+        continue;
+      }
       const m = u.message;
+      if (m && m.chat?.type === 'private' && !chatIds.includes(String(m.chat.id))) {
+        this.aoPrivado?.({ jid: String(m.chat.id), texto: String(m.text || m.caption || ''), nome: [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') });
+        continue;
+      }
       if (!m || !chatIds.includes(String(m.chat.id))) continue;
       // Links escondidos atrás de palavras e os botões ("🛒 Comprar") de um post encaminhado de outro canal (09/11/2026).
       const ocultos = [...(m.entities || []), ...(m.caption_entities || []), ...(m.reply_markup?.inline_keyboard || []).flat()].map((e) => e.url).filter(Boolean);

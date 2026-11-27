@@ -18,7 +18,8 @@ import { iniciarHeartbeat } from './heartbeat.js';
 import { Espelho, resolverFontes } from './espelho.js';
 import { LeitorDeCanais, fonteDoGrupoTelegram, fontesDosCanais } from './telegram-canais.js';
 import { MLAffiliate } from './ml/affiliate.js';
-import { MLApi } from './ml/api.js';
+import { MLApi, escolherAnuncio, montarProduto } from './ml/api.js';
+import { AJUDA_ALERTA, Alertas, buscadorML, buscadorShopee } from './alertas.js';
 import { PAUSA_ML_HORAS, awinLiberada, coletar, doCatalogoAwin, filaDeOutroDia, gerarLinks, enviarParaTodos, limpar, prioridadeDoGrupo, ritmoLiberado, shopeeLiberada } from './pipeline.js';
 import { notaDaOferta } from './ranking.js';
 import { createSender } from './senders.js';
@@ -58,6 +59,7 @@ let avisos;
 let ocupado = false;
 let parando = false; // reinício pedido: nenhuma tarefa nova começa
 let whatsSender = null;
+let alertas = null; // alerta de preço no privado do bot (src/alertas.js), só com o Telegram
 
 /**
  * Evita que duas tarefas rodem ao mesmo tempo (ex.: coleta demorada + envio). Envio ocupado = pula (outro vem em 3
@@ -304,7 +306,10 @@ function iniciarCaixaDeEntrada(cfg) {
       }
     },
     '/ajuda': ajuda,
-    '/start': ajuda,
+    '/start': async (m) => {
+      await ajuda(m);
+      if (alertas) await alertas.enviar(m.jid, AJUDA_ALERTA).catch(() => {});
+    },
   };
   if (sender.tipo === 'telegram') {
     // O menu do botão "/" só na conversa do dono (os membros dos canais não veem).
@@ -315,7 +320,7 @@ function iniciarCaixaDeEntrada(cfg) {
     acompanharPedidos({ store, avisar: (t) => sender.sendText(dono, t).catch(() => {}) })
       .then((mudou) => mudou && setTimeout(() => aoPedirParada(), 5_000))
       .catch((e) => log(`⚠️  pedidos: ${String(e.message).split('\n')[0]}`)), { timezone: settings.tz });
-  const espelho = new Espelho({ sender, store, affiliate: new MLAffiliate(), fontes, grupos: loadGrupos(), carregarGrupos: loadGrupos, cfg: { ...cfg, janelaMinutos: 180 }, avisos, awin, shopee, comandos });
+  const espelho = new Espelho({ sender, store, affiliate: new MLAffiliate(), fontes, grupos: loadGrupos(), carregarGrupos: loadGrupos, cfg: { ...cfg, janelaMinutos: 180 }, avisos, awin, shopee, comandos, alertas });
   ligarGruposFonte(espelho, cfg);
   agendarEspelho(espelho, 10);
   log(`📥 Caixa de entrada ligada: mande um link da Amazon, do Mercado Livre${shopee.ligada() ? ', da Shopee' : ''}${awin.ligada() ? ' ou de loja parceira da Awin' : ''} no privado do bot que ele entra na fila ${porNicho ? `do grupo do nicho (${destino})` : `do grupo "${destino}"`}.`);
@@ -421,7 +426,7 @@ function iniciarCanais() {
   const fontes = fontesDosCanais(c, { destinoPadrao: cfg.destinoPadrao, nichos: loadNichos(), lojasParceiras, amazonTag: process.env.AMAZON_PARTNER_TAG?.trim() });
   if (!fontes.length) return log('📡 Canais do Telegram desligados: falta AMAZON_PARTNER_TAG no .env.');
   const maxPorHora = c.maxPorHora ?? 1;
-  const espelho = new Espelho({ sender: new LeitorDeCanais(), store, affiliate: new MLAffiliate(), fontes, grupos: loadGrupos(), carregarGrupos: loadGrupos, cfg: { ...cfg, maxPorHora, ...(c.buscasMLPorHora && { buscasMLPorHora: c.buscasMLPorHora }) }, avisos, awin, shopee, mlApi: new MLApi() });
+  const espelho = new Espelho({ sender: new LeitorDeCanais(), store, affiliate: new MLAffiliate(), fontes, grupos: loadGrupos(), carregarGrupos: loadGrupos, cfg: { ...cfg, maxPorHora, ...(c.buscasMLPorHora && { buscasMLPorHora: c.buscasMLPorHora }) }, avisos, awin, shopee, mlApi: new MLApi(), alertas });
   const seg = Math.max(60, Number(c.intervaloSegundos) || 180);
   agendarEspelho(espelho, seg);
   const descricao = (f) =>
@@ -445,7 +450,7 @@ async function iniciarGruposWhatsApp(whats) {
   };
   const fontes = await ligarGruposWhatsApp(whats, c, opcoes);
   const maxPorHora = c.maxPorHora ?? 3;
-  const espelho = new Espelho({ sender: whats, store, affiliate: new MLAffiliate(), fontes, grupos: loadGrupos(), carregarGrupos: loadGrupos, cfg: { ...cfg, maxPorHora }, avisos, awin, shopee, mlApi: new MLApi() });
+  const espelho = new Espelho({ sender: whats, store, affiliate: new MLAffiliate(), fontes, grupos: loadGrupos(), carregarGrupos: loadGrupos, cfg: { ...cfg, maxPorHora }, avisos, awin, shopee, mlApi: new MLApi(), alertas });
   const seg = Math.max(60, Number(c.intervaloSegundos) || 60);
   agendarEspelho(espelho, seg);
   const descricao = (f) => `"${f.nome}" (${f.apenasAmazon ? `Amazon${f.mlPeloNome ? ' e ML achado pelo nome' : ''}` : 'Amazon, ML e lojas'} → ${f.destinos.map((d) => d.grupo).join(', ')})`;
@@ -497,6 +502,33 @@ async function iniciarEspelho() {
  * andamento (até 90 s), grava a fila e sai deixando o aviso data/.reiniciar — o 3-iniciar.bat vê o aviso e liga o
  * bot de novo na mesma janela, já com o que foi para o GitHub.
  */
+/**
+ * Alerta de preço (27/11/2026, o dono: "a pessoa pede um produto e o bot busca pra ela nas lojas... 2x ao dia"):
+ * qualquer pessoa no privado do bot (botões ➕ Adicionar produto / 📋 Meus produtos / ❓ Ajuda). Busca no ML (API
+ * oficial) e na Shopee; a Amazon vem da vitrine dos canais. 9h: melhor preço do dia; 19h: só se baixou.
+ */
+function iniciarAlertas() {
+  alertas = new Alertas({
+    sender,
+    tz: settings.tz,
+    dono: avisos.jid,
+    buscadores: {
+      ml: buscadorML({ api: new MLApi(), affiliate: new MLAffiliate(), montar: montarProduto, escolher: escolherAnuncio }),
+      shopee: buscadorShopee(shopee),
+    },
+  });
+  sender.aoPrivado = (m) => alertas.receber(m);
+  sender.aoBotao = (cq) => alertas.botao(cq);
+  // Menu do botão "/" para todo mundo (o do dono, mais completo, vale só na conversa dele).
+  sender
+    .call('setMyCommands', { commands: [{ command: 'start', description: 'Como funciona o alerta de preço' }, { command: 'alerta', description: 'Acompanhar um produto: /alerta TV Samsung 55' }, { command: 'meusalertas', description: 'Ver e apagar os seus alertas' }] })
+    .catch((e) => log(`⚠️  Menu do alerta de preço: ${String(e.message).split('\n')[0]}`));
+  const rodada = (momento) => () => alertas.enfileirar(() => alertas.conferirTodos({ momento })).catch((e) => registrarErro('alertas', e));
+  cron.schedule('0 9 * * *', rodada('manha'), { timezone: settings.tz });
+  cron.schedule('0 19 * * *', rodada('noite'), { timezone: settings.tz });
+  log(`🔔 Alerta de preço ligado: ${alertas.data.alertas.length} alerta(s) de ${new Set(alertas.data.alertas.map((a) => a.chat)).size} pessoa(s); confere às 9h e às 19h.`);
+}
+
 let aoPedirParada = () => {};
 
 /** Há versão nova no main do GitHub? (git fetch; true = o HEAD daqui ficou para trás). */
@@ -604,6 +636,7 @@ async function main() {
     }
   }
   await avisos.iniciar();
+  if (sender.tipo === 'telegram') iniciarAlertas();
 
   const opts = { timezone: settings.tz };
   cron.schedule(settings.cron.coleta, cicloColeta, opts);

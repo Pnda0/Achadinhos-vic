@@ -144,7 +144,8 @@ export function cuponsDoTexto(texto) {
 }
 
 export class Espelho {
-  constructor({ sender, store, affiliate, fontes, grupos, cfg = {}, resolver = resolverOferta, agora = () => Date.now(), esperar = sleep, avisos = null, amazonTag = process.env.AMAZON_PARTNER_TAG?.trim() || '', resolverAmazon = resolverLinkAmazon, awin = null, resolverLoja = resolverLinkLoja, carregarGrupos = null, shopee = null, mlApi = null, comandos = {} }) {
+  constructor({ sender, store, affiliate, fontes, grupos, cfg = {}, resolver = resolverOferta, agora = () => Date.now(), esperar = sleep, avisos = null, amazonTag = process.env.AMAZON_PARTNER_TAG?.trim() || '', resolverAmazon = resolverLinkAmazon, awin = null, resolverLoja = resolverLinkLoja, carregarGrupos = null, shopee = null, mlApi = null, comandos = {}, alertas = null }) {
+    this.alertas = alertas; // alerta de preço (src/alertas.js): conversa do dono e vitrine da Amazon dos canais
     this.comandos = comandos; // { '/atualizar': async (m) => ... } — só na caixa de entrada do dono
     this.mlApi = mlApi?.configurada ? mlApi : null; // API oficial do ML (src/ml/api.js): acha a oferta do ML dos canais pelo nome
     this.cacheML = new Map();
@@ -188,6 +189,12 @@ export class Espelho {
         this.store.marcarVisto(m.id);
         if (m.t < limiteT) continue; // antiga: só marca como vista
         // Comando do dono na caixa de entrada (ex.: /atualizar). Grava o "visto" antes: um reinício não repete o comando.
+        // Alerta de preço na conversa do dono (src/alertas.js): botões, /alerta e a resposta ao "qual produto?".
+        if (this.fontes.get(m.jid)?.manual && this.alertas?.ehDoAlerta(m)) {
+          this.store.save();
+          await this.alertas.receber(m);
+          continue;
+        }
         const comando = this.fontes.get(m.jid)?.manual && this.comandos[String(m.texto || '').trim().split(/\s+/)[0].toLowerCase().replace(/@\w+$/, '')];
         if (comando) {
           this.store.save();
@@ -485,6 +492,12 @@ export class Espelho {
     const jaVisto = (a) => a && Object.keys(this.store.data.produtos || {}).some((k) => k.endsWith(`:AMZ-${a}`));
     if (!d.nome && fonte.manual && !jaVisto(asinDeUrl(link))) return 'só veio o link: a Amazon não deixa o bot abrir a página, mande junto o nome do produto e o preço (ou encaminhe o post inteiro)';
     const nome = d.nome || 'Oferta na Amazon';
+    // Alerta de preço (src/alertas.js): a Amazon não deixa robô buscar, então a oferta que um canal posta vai para a
+    // vitrine dos alertas — antes das regras dos grupos (uma TV não é de nicho nenhum, mas alguém pode estar esperando).
+    if (this.alertas && !fonte.manual && d.nome && d.precoAtual > 0 && this.alertas.interessa(d.nome)) {
+      const a = asinDeUrl(link) || (await this.resolverAmazon(link).catch(() => null));
+      if (a) this.alertas.anotarVitrine({ nome: d.nome, preco: d.precoAtual, precoOriginal: d.precoOriginal || null, loja: 'Amazon', link: linkAfiliadoAmazon(a, this.amazonTag), cupom: d.cupom || null });
+    }
     const destinos = this.alvosDe(nome, fonte, destino);
     if (!destinos.alvos.length) return destinos.motivos[0] || 'sem destino';
 

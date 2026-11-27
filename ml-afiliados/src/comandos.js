@@ -15,6 +15,8 @@ export const MENU = [
   { command: 'pedir', description: 'Pede uma mudança no bot ao Claude (ex.: /pedir mais Kerasys)' },
   { command: 'env', description: 'Muda uma chave do .env do servidor (/env NOME=valor)' },
   { command: 'fila', description: 'Por que um grupo não está postando (/fila Fitness)' },
+  { command: 'alerta', description: 'Alerta de preço: /alerta TV Samsung 55 Mini LED' },
+  { command: 'meusalertas', description: 'Seus alertas de preço' },
   { command: 'ajuda', description: 'Lista os comandos' },
 ];
 
